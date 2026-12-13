@@ -49,8 +49,10 @@ func (a *Arr) do(ctx context.Context, method, path string, query url.Values, in,
 		req.Header.Set("Content-Type", "application/json")
 	}
 	log.Printf("%s: %s /api/v3%s", a.name, method, path)
+	start := time.Now()
 	resp, err := a.http.Do(req)
 	if err != nil {
+		log.Printf("%s: %s /api/v3%s -> failed after %s: %v", a.name, method, path, since(start), err)
 		return err
 	}
 	defer resp.Body.Close()
@@ -59,6 +61,7 @@ func (a *Arr) do(ctx context.Context, method, path string, query url.Values, in,
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		log.Printf("%s: %s /api/v3%s -> HTTP %d (%s)", a.name, method, path, resp.StatusCode, since(start))
 		return fmt.Errorf("%s %s %s: HTTP %d", a.name, method, path, resp.StatusCode)
 	}
 	if out == nil {
@@ -173,3 +176,17 @@ func (a *Arr) RunCommand(ctx context.Context, body map[string]any, wait time.Dur
 	}
 	return c.Status, fmt.Errorf("%s command %d still %q after %s", a.name, c.ID, c.Status, wait)
 }
+
+type systemStatus struct {
+	AppName string `json:"appName"`
+	Version string `json:"version"`
+}
+
+// Status returns the application name and version (GET /api/v3/system/status).
+func (a *Arr) Status(ctx context.Context) (*systemStatus, error) {
+	var s systemStatus
+	return &s, a.do(ctx, http.MethodGet, "/system/status", nil, nil, &s)
+}
+
+// since returns the elapsed time rounded to milliseconds, for log lines.
+func since(t time.Time) time.Duration { return time.Since(t).Round(time.Millisecond) }

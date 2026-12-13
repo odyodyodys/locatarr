@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -299,5 +301,98 @@ func TestAPIKeyHeaderAndNoLogin(t *testing.T) {
 		if p == "/api/v2/auth/login" {
 			t.Fatal("login was called although an API key is set")
 		}
+	}
+}
+
+// captureLog returns everything logged while fn runs.
+func captureLog(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf strings.Builder
+	var mu sync.Mutex
+	log.SetOutput(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.Write(p)
+	}))
+	defer log.SetOutput(os.Stderr)
+	fn()
+	mu.Lock()
+	defer mu.Unlock()
+	return buf.String()
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestCheckAppsLogsOKAndFailed(t *testing.T) {
+	qs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("2.11.2"))
+	}))
+	defer qs.Close()
+	rs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"appName":"Radarr","version":"1.2.3"}`))
+	}))
+	defer rs.Close()
+	ss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer ss.Close()
+
+	p := NewPlacer(NewQbit(qs.URL, "", ""), NewArr("radarr", rs.URL, "key"), NewArr("sonarr", ss.URL, "bad"))
+	out := captureLog(t, func() { p.CheckApps(context.Background()) })
+	for _, want := range []string{
+		"check qbittorrent: OK, Web API 2.11.2",
+		"check radarr: OK, Radarr 1.2.3",
+		"check sonarr: FAILED",
+		"sonarr: GET /api/v3/system/status -> HTTP 401",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestCompletionSummaryAndIgnoredDecision(t *testing.T) {
+	qs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]Torrent{{Hash: "abc123", SavePath: "/elsewhere"}, {Hash: "def456", AmountLeft: 5}})
+	}))
+	defer qs.Close()
+	rs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"records":[]}`))
+	}))
+	defer rs.Close()
+
+	p := NewPlacer(NewQbit(qs.URL, "", ""), NewArr("radarr", rs.URL, "key"), nil)
+	out := captureLog(t, func() {
+		p.checkCompleted(context.Background())
+		p.checkCompleted(context.Background())
+	})
+	for _, want := range []string{
+		"completion check: 1 finished torrent(s), 1 new",
+		"torrent abc123: finished, not grabbed by a configured app, ignored",
+		"completion check: 1 finished torrent(s), 0 new",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestGrabReceivedLoggedOnlyForQbittorrent(t *testing.T) {
+	fq := &fakeQbit{savePath: "/client-default", version: "2.11.2"}
+	qs := fq.server(t)
+	defer qs.Close()
+	p := NewPlacer(NewQbit(qs.URL, "", ""), NewArr("radarr", "http://unused", "key"), nil)
+	out := captureLog(t, func() {
+		grab(t, p, "radarr", radarrGrab)
+		grab(t, p, "radarr", `{"eventType":"Grab","downloadClientType":"Transmission","downloadId":"XYZ"}`)
+		grab(t, p, "radarr", `{"eventType":"Download","downloadClientType":"qBittorrent","downloadId":"XYZ"}`)
+	})
+	if !strings.Contains(out, "radarr: grab received for torrent abc123") {
+		t.Errorf("grab not logged:\n%s", out)
+	}
+	if strings.Contains(out, "xyz") || strings.Contains(out, "XYZ") {
+		t.Errorf("ignored webhooks were logged:\n%s", out)
 	}
 }

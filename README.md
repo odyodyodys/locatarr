@@ -97,6 +97,16 @@ Pushing a tag `vX.Y.Z` builds and publishes the image (`.github/workflows/releas
 | `POST /sonarr` | Sonarr webhook |
 | `GET /health` | Health check |
 
+## Logs
+
+| When | Line |
+|---|---|
+| Start | `locatarr <version> listening on ...`, then one check line per app: `check qbittorrent: OK, Web API 2.11.2`, `check radarr: OK, Radarr <version>`, or `check <app>: FAILED: <reason>`. The check only reports, it never stops Locatarr. |
+| Every request | `<app>: <method> <path>`. A failed request adds `-> HTTP <code> (<time>)` or `-> failed after <time>: <error>`. |
+| Grab webhook for qBittorrent | `<app>: grab received for torrent <hash>`, then the placement result. Other events and other clients are not logged. |
+| Each completion check | `completion check: <n> finished torrent(s), <m> new` |
+| Each new finished torrent | Whether it was refreshed in Radarr or Sonarr, or why it was ignored |
+
 ## Security
 
 - The webhook endpoints have **no authentication**. Anyone who can reach them can move a torrent known to qBittorrent into a folder taken from the request. Keep Locatarr on an internal network and do not publish its port.

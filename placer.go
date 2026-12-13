@@ -80,12 +80,13 @@ func (p *Placer) onGrab(ctx context.Context, app string, g *grabPayload) (string
 	case g.EventType != "Grab":
 		return "ignored: event " + g.EventType, http.StatusOK
 	case !strings.EqualFold(g.DownloadClientType, "qBittorrent"):
-		log.Printf("%s: grab for client type %q ignored", app, g.DownloadClientType)
 		return "ignored: not qBittorrent", http.StatusOK
 	case g.DownloadID == "":
+		log.Printf("%s: grab webhook without downloadId, ignored", app)
 		return "missing downloadId", http.StatusBadRequest
 	}
 	hash := strings.ToLower(g.DownloadID)
+	log.Printf("%s: grab received for torrent %s", app, hash)
 
 	dest, err := p.destination(ctx, app, g)
 	if err != nil {
@@ -190,14 +191,24 @@ func (p *Placer) checkCompleted(ctx context.Context) {
 		log.Printf("completion check: %v", err)
 		return
 	}
+	var fresh []Torrent
+	finishedCount := 0
 	for _, t := range list {
-		hash := strings.ToLower(t.Hash)
-		p.mu.Lock()
-		seen := p.done[hash]
-		p.mu.Unlock()
-		if seen || t.AmountLeft != 0 {
+		if t.AmountLeft != 0 {
 			continue
 		}
+		finishedCount++
+		p.mu.Lock()
+		seen := p.done[strings.ToLower(t.Hash)]
+		p.mu.Unlock()
+		if !seen {
+			fresh = append(fresh, t)
+		}
+	}
+	log.Printf("completion check: %d finished torrent(s), %d new", finishedCount, len(fresh))
+
+	for _, t := range fresh {
+		hash := strings.ToLower(t.Hash)
 		finished, err := p.onCompleted(ctx, hash, t.SavePath)
 		if err != nil {
 			log.Printf("torrent %s completion: %v (will retry)", hash, err)
@@ -231,7 +242,28 @@ func (p *Placer) onCompleted(ctx context.Context, hash, savePath string) (bool, 
 			return true, p.registerSeries(ctx, hash, id, savePath)
 		}
 	}
-	return true, nil // not grabbed by a configured app
+	log.Printf("torrent %s: finished, not grabbed by a configured app, ignored", hash)
+	return true, nil
+}
+
+// CheckApps logs whether each configured app answers with the given settings.
+// It only reports, it never stops Locatarr.
+func (p *Placer) CheckApps(ctx context.Context) {
+	if v, err := p.qbit.webAPIVersion(ctx); err != nil {
+		log.Printf("check qbittorrent: FAILED: %v", err)
+	} else {
+		log.Printf("check qbittorrent: OK, Web API %s", v)
+	}
+	for _, a := range []*Arr{p.radarr, p.sonarr} {
+		if a == nil {
+			continue
+		}
+		if s, err := a.Status(ctx); err != nil {
+			log.Printf("check %s: FAILED: %v", a.name, err)
+		} else {
+			log.Printf("check %s: OK, %s %s", a.name, s.AppName, s.Version)
+		}
+	}
 }
 
 func (p *Placer) registerMovie(ctx context.Context, hash string, id int, savePath string) error {
@@ -240,8 +272,10 @@ func (p *Placer) registerMovie(ctx context.Context, hash string, id int, savePat
 		return err
 	}
 	if !samePath(m.Path, savePath) {
-		return nil // not placed by this tool
+		log.Printf("radarr: torrent %s finished, grabbed for movie %d, but saved in %q, not the movie folder %q, ignored", hash, id, savePath, m.Path)
+		return nil
 	}
+	log.Printf("radarr: torrent %s finished in the movie folder, refreshing movie %d", hash, id)
 	status, err := p.radarr.RunCommand(ctx, map[string]any{"name": "RefreshMovie", "movieIds": []int{id}}, 10*time.Minute)
 	if err != nil {
 		return err
@@ -264,8 +298,10 @@ func (p *Placer) registerSeries(ctx context.Context, hash string, id int, savePa
 		return err
 	}
 	if !under(savePath, s.Path) {
-		return nil // not placed by this tool
+		log.Printf("sonarr: torrent %s finished, grabbed for series %d, but saved in %q, outside the series folder %q, ignored", hash, id, savePath, s.Path)
+		return nil
 	}
+	log.Printf("sonarr: torrent %s finished in the series folder, refreshing series %d", hash, id)
 	status, err := p.sonarr.RunCommand(ctx, map[string]any{"name": "RefreshSeries", "seriesIds": []int{id}}, 10*time.Minute)
 	if err != nil {
 		return err

@@ -41,7 +41,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	go p.Run(ctx, cfg.PollInterval)
+	go func() {
+		p.CheckApps(ctx)
+		p.Run(ctx, cfg.PollInterval)
+	}()
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

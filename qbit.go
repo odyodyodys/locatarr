@@ -89,12 +89,17 @@ func (q *Qbit) raw(ctx context.Context, method, path string, form url.Values) ([
 		req.Header.Set("Authorization", "Bearer "+q.apiKey)
 	}
 	log.Printf("qbittorrent: %s %s", method, path)
+	start := time.Now()
 	resp, err := q.http.Do(req)
 	if err != nil {
+		log.Printf("qbittorrent: %s %s -> failed after %s: %v", method, path, since(start), err)
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("qbittorrent: %s %s -> HTTP %d (%s)", method, path, resp.StatusCode, since(start))
+	}
 	return body, resp.StatusCode, err
 }
 
