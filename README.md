@@ -18,7 +18,7 @@ Locatarr sets the save location of each grabbed torrent to the folder Radarr or 
    - Radarr: the movie folder (`movie.folderPath` in the webhook).
    - Sonarr: the series folder, plus the season folder built from Sonarr's season folder format when the series uses season folders.
 3. qBittorrent `setLocation` points the torrent at the destination. qBittorrent creates the folder.
-4. The torrent's save path is read back. If it is not the destination, the torrent is **not started** and the error is logged.
+4. Locatarr waits until qBittorrent reports the destination as the save path (once per second, up to 60 seconds): qBittorrent moves a torrent in the background and reports the new path only when the move is done. If the path does not change in time, the torrent is **not started** and the error is logged.
 5. The torrent is started.
 
 A Sonarr release that covers more than one season, or a season folder format with tokens other than `{season}` / `{season:00}`, cannot be mapped to one folder. Such a torrent is started in qBittorrent's default folder and the reason is logged.

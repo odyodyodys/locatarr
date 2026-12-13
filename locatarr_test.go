@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeQbit records calls and keeps one torrent's save path.
@@ -18,6 +19,8 @@ type fakeQbit struct {
 	calls    []string
 	savePath string
 	keepPath bool // ignore setLocation, to simulate a failed move
+	lag      int  // info calls that still report the old path after setLocation
+	pending  string
 	version  string
 }
 
@@ -32,9 +35,19 @@ func (f *fakeQbit) server(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(f.version))
 		case "/api/v2/torrents/setLocation":
 			if !f.keepPath {
-				f.savePath = r.Form.Get("location")
+				f.pending = r.Form.Get("location")
+				if f.lag == 0 {
+					f.savePath = f.pending
+				}
 			}
 		case "/api/v2/torrents/info":
+			if f.pending != "" {
+				if f.lag > 0 {
+					f.lag--
+				} else {
+					f.savePath = f.pending
+				}
+			}
 			_ = json.NewEncoder(w).Encode([]Torrent{{Hash: "abc123", SavePath: f.savePath}})
 		case "/api/v2/torrents/start", "/api/v2/torrents/resume":
 		default:
@@ -118,6 +131,7 @@ func TestNotStartedWhenLocationDoesNotStick(t *testing.T) {
 	qs := fq.server(t)
 	defer qs.Close()
 	p := NewPlacer(NewQbit(qs.URL, "", ""), NewArr("radarr", "http://unused", "key"), nil)
+	p.moveWait, p.moveStep = 50*time.Millisecond, 10*time.Millisecond
 
 	if _, status := grab(t, p, "radarr", radarrGrab); status != http.StatusBadGateway {
 		t.Fatalf("status %d", status)
@@ -394,5 +408,21 @@ func TestGrabReceivedLoggedOnlyForQbittorrent(t *testing.T) {
 	}
 	if strings.Contains(out, "xyz") || strings.Contains(out, "XYZ") {
 		t.Errorf("ignored webhooks were logged:\n%s", out)
+	}
+}
+
+func TestStartsAfterBackgroundMoveFinishes(t *testing.T) {
+	fq := &fakeQbit{savePath: "/client-default", lag: 3, version: "2.11.2"}
+	qs := fq.server(t)
+	defer qs.Close()
+	p := NewPlacer(NewQbit(qs.URL, "", ""), NewArr("radarr", "http://unused", "key"), nil)
+	p.moveWait, p.moveStep = 2*time.Second, 10*time.Millisecond
+
+	result, status := grab(t, p, "radarr", radarrGrab)
+	if status != http.StatusOK || result != "placed" {
+		t.Fatalf("got %q %d", result, status)
+	}
+	if !fq.called("/api/v2/torrents/start") {
+		t.Fatalf("torrent not started, calls %v", fq.calls)
 	}
 }

@@ -24,10 +24,16 @@ type Placer struct {
 
 	mu   sync.Mutex
 	done map[string]bool // completed torrents already handled in this run
+
+	// How long to wait for qBittorrent to finish moving a torrent after
+	// setLocation, and how often to ask.
+	moveWait time.Duration
+	moveStep time.Duration
 }
 
 func NewPlacer(q *Qbit, radarr, sonarr *Arr) *Placer {
-	return &Placer{qbit: q, radarr: radarr, sonarr: sonarr, done: map[string]bool{}}
+	return &Placer{qbit: q, radarr: radarr, sonarr: sonarr, done: map[string]bool{},
+		moveWait: 60 * time.Second, moveStep: time.Second}
 }
 
 // grabPayload holds the fields of the Radarr and Sonarr webhook this tool uses.
@@ -67,7 +73,8 @@ func (p *Placer) handle(app string) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 			return
 		}
-		result, status := p.onGrab(r.Context(), app, &g)
+		// A dropped webhook connection must not stop a placement halfway.
+		result, status := p.onGrab(context.WithoutCancel(r.Context()), app, &g)
 		writeJSON(w, status, map[string]string{"result": result})
 	}
 }
@@ -109,14 +116,9 @@ func (p *Placer) onGrab(ctx context.Context, app string, g *grabPayload) (string
 		log.Printf("%s: torrent %s set location failed, torrent not started: %v", app, hash, err)
 		return "set location failed", http.StatusBadGateway
 	}
-	t, err := p.qbit.Torrent(ctx, hash)
-	if err != nil {
-		log.Printf("%s: torrent %s read back failed, torrent not started: %v", app, hash, err)
-		return "read back failed", http.StatusBadGateway
-	}
-	if !samePath(t.SavePath, dest) {
-		log.Printf("%s: torrent %s save path is %q, expected %q, torrent not started", app, hash, t.SavePath, dest)
-		return "save path mismatch", http.StatusBadGateway
+	if err := p.waitForSavePath(ctx, app, hash, dest); err != nil {
+		log.Printf("%s: torrent %s %v, torrent not started", app, hash, err)
+		return "save path not confirmed", http.StatusBadGateway
 	}
 	if err := p.qbit.Start(ctx, hash); err != nil {
 		log.Printf("%s: torrent %s start failed: %v", app, hash, err)
@@ -334,4 +336,32 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// waitForSavePath asks qBittorrent until it reports dest as the torrent's save
+// path. qBittorrent moves a torrent that has metadata in a background job and
+// reports the new save path only when that job has finished.
+func (p *Placer) waitForSavePath(ctx context.Context, app, hash, dest string) error {
+	start := time.Now()
+	deadline := start.Add(p.moveWait)
+	for {
+		t, err := p.qbit.Torrent(ctx, hash)
+		if err != nil {
+			return fmt.Errorf("read back failed: %w", err)
+		}
+		if samePath(t.SavePath, dest) {
+			if waited := since(start); waited >= p.moveStep {
+				log.Printf("%s: torrent %s save path confirmed after %s", app, hash, waited)
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("save path is still %q after %s, expected %q", t.SavePath, p.moveWait, dest)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(p.moveStep):
+		}
+	}
 }
