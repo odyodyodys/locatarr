@@ -1,152 +1,186 @@
 # Locatarr
 
-Locatarr makes torrents grabbed by Radarr and Sonarr download **straight into their library folder** in qBittorrent. The file is in the movie or season folder from the first byte, so a media server or a network share can see it while it is still downloading.
+Radarr and Sonarr download a movie or an episode into a separate downloads folder. They put it into your library only when the download is complete. Until then your media player cannot see the file.
 
-## Why
-
-- Radarr and Sonarr never tell qBittorrent where to save a torrent. They send only a category, so every download lands in one shared download folder.
-- They place the file in the library only when the download is complete (Completed Download Handling).
-
-Locatarr sets the save location of each grabbed torrent to the folder Radarr or Sonarr chose for it, before the torrent starts. When the download is complete, it asks Radarr or Sonarr to rescan that folder, so the file is registered where it already is.
+Locatarr makes qBittorrent save each download straight into the folder of that movie or season. The file is in your library from the first minute and can be played while it is still downloading.
 
 ## How it works
 
-**On grab** (Radarr or Sonarr webhook, event "On Grab"):
+1. Radarr or Sonarr picks a download and hands it to qBittorrent. At the same moment it sends Locatarr a short message with the download's ID and the folder of the movie or series. (Radarr and Sonarr call this message a *webhook*.)
+2. Locatarr tells qBittorrent to save that download in that folder, waits until qBittorrent confirms the new folder, and starts the download.
+3. When the download is complete, Locatarr asks Radarr or Sonarr to look into the folder again, so they register the file.
 
-1. A `Test` event is answered and ignored. Other events and other download clients are ignored.
-2. The destination is read:
-   - Radarr: the movie folder (`movie.folderPath` in the webhook).
-   - Sonarr: the series folder, plus the season folder built from Sonarr's season folder format when the series uses season folders.
-3. qBittorrent `setLocation` points the torrent at the destination. qBittorrent creates the folder.
-4. Locatarr waits until qBittorrent reports the destination as the save path (once per second, up to 60 seconds): qBittorrent moves a torrent in the background and reports the new path only when the move is done. If the path does not change in time, the torrent is **not started** and the error is logged.
-5. The torrent is started.
+## What you need
 
-A Sonarr release that covers more than one season, or a season folder format with tokens other than `{season}` / `{season:00}`, cannot be mapped to one folder. Such a torrent is started in qBittorrent's default folder and the reason is logged.
+| | |
+|---|---|
+| qBittorrent | Tested with 5.2.0 |
+| Radarr | Tested with 7.0.3 |
+| Sonarr | Version 4 |
+| Locatarr | A Docker image for `linux/amd64` and `linux/arm64`, or the program built from this repository |
 
-**On completion** (Locatarr checks qBittorrent every `POLL_INTERVAL`):
+Radarr, Sonarr and qBittorrent must see your media under **the same path**. If Radarr knows a movie folder as `/media/movies/Example (2020)`, qBittorrent must be able to write to exactly `/media/movies/Example (2020)`. With Docker this means: mount the same host folder at the same path in all three containers.
 
-1. For each completed torrent not handled yet, Radarr and Sonarr history are searched for the grab with that torrent hash.
-2. If the torrent's save path is the movie folder (or inside the series folder), Locatarr sends `RefreshMovie` or `RefreshSeries` and waits for it to finish.
-3. It logs whether the file is now registered.
+## Settings
 
-Locatarr stores nothing on disk. After a restart, it checks each completed torrent once more.
-
-## Requirements
-
-- qBittorrent with the Web API (4.x or 5.x). Locatarr uses `start` on Web API 2.11.0 and later, and `resume` before.
-- Radarr and/or Sonarr with the v3 API.
-- **The same paths in every container.** The folder Radarr or Sonarr reports must be the same path inside qBittorrent. Locatarr has no path mapping.
-
-## Required settings
-
-| Where | Setting | Value | Why |
-|---|---|---|---|
-| Radarr / Sonarr, download client qBittorrent | Initial State | **Stopped** | No data is written before the save location is set. |
-| Radarr / Sonarr, Settings, Download Clients | Completed Download Handling | **Off** | With the file already in its final folder, the normal import fails or removes the file. |
-| Radarr / Sonarr, Settings, Connect | Webhook | Event **On Grab** only, URL `http://<locatarr host>:8282/radarr` or `/sonarr`, method POST | The grab event carries the torrent hash and the destination folder. |
-| Radarr / Sonarr, Settings, Media Management | Rescan Folder after Refresh | **Always** | The completion refresh must scan the folder. |
-| qBittorrent, Options, Downloads | Keep incomplete torrents in | **Off** | Otherwise qBittorrent moves the files only at completion. |
-| Radarr / Sonarr, download client qBittorrent | Sequential Order | On, for playback while downloading | qBittorrent then fetches pieces roughly in order. |
-| Radarr / Sonarr, download client qBittorrent | First and Last First | Your choice | MP4 files usually keep their index at the end of the file. |
-
-## Configuration
-
-All settings are environment variables. Each secret can also be read from a file: set `NAME_FILE` instead of `NAME`.
+Locatarr reads its settings from environment variables: `NAME=value` pairs given to the program when it starts.
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `QBIT_URL` | yes | | qBittorrent Web UI address, for example `http://qbittorrent:8080` |
-| `QBIT_USERNAME` | no | | qBittorrent user. Leave empty when qBittorrent bypasses authentication for Locatarr's network. |
-| `QBIT_PASSWORD` | no | | qBittorrent password (or `QBIT_PASSWORD_FILE`) |
-| `QBIT_API_KEY` | no | | qBittorrent Web UI API key (or `QBIT_API_KEY_FILE`), qBittorrent 5.2.0 or later. Sent as `Authorization: Bearer`. Use it instead of username and password. |
-| `RADARR_URL` | with Radarr | | For example `http://radarr:7878` |
-| `RADARR_API_KEY` | with Radarr | | Radarr API key (or `RADARR_API_KEY_FILE`) |
-| `SONARR_URL` | with Sonarr | | For example `http://sonarr:8989` |
-| `SONARR_API_KEY` | with Sonarr | | Sonarr API key (or `SONARR_API_KEY_FILE`) |
-| `POLL_INTERVAL` | no | `60s` | How often completed torrents are checked |
-| `LOCATARR_LISTEN` | no | `:8282` | Listen address of the webhook server |
+| `QBIT_URL` | yes | | Address of qBittorrent's web interface, for example `http://qbittorrent:8080` |
+| `QBIT_API_KEY` | one of the two logins | | qBittorrent API key (a long password for programs). Needs qBittorrent 5.2.0 or later. |
+| `QBIT_USERNAME`, `QBIT_PASSWORD` | one of the two logins | | qBittorrent web interface user and password |
+| `RADARR_URL` | to use Radarr | | Address of Radarr, for example `http://radarr:7878` |
+| `RADARR_API_KEY` | to use Radarr | | Radarr API key |
+| `SONARR_URL` | to use Sonarr | | Address of Sonarr, for example `http://sonarr:8989` |
+| `SONARR_API_KEY` | to use Sonarr | | Sonarr API key |
+| `POLL_INTERVAL` | no | `60s` | How often Locatarr asks qBittorrent for finished downloads |
+| `LOCATARR_LISTEN` | no | `:8282` | Port on which Locatarr receives the messages from Radarr and Sonarr |
 
-At least one of Radarr or Sonarr must be configured.
+Set Radarr, Sonarr, or both. Each password or key can also come from a file: use `QBIT_API_KEY_FILE`, `QBIT_PASSWORD_FILE`, `RADARR_API_KEY_FILE` or `SONARR_API_KEY_FILE` with the path of a file that holds only the value.
 
-## Run
+Where to find the keys:
 
-Images are published to `ghcr.io/odyodyodys/locatarr` for `linux/amd64` and `linux/arm64`. Each release has a version tag (for example `0.1.0`) and moves `latest`.
+| Key | Where |
+|---|---|
+| Radarr, Sonarr | Settings, General, Security, **API Key** |
+| qBittorrent | Options, Web UI, **API Key**, Generate API key |
+
+## Run with Docker
 
 ```sh
-docker run -d --name locatarr \
+docker run -d --name locatarr --network <network of your other containers> \
   -e QBIT_URL=http://qbittorrent:8080 \
-  -e QBIT_USERNAME=admin -e QBIT_PASSWORD_FILE=/run/secrets/qbit_password \
-  -e RADARR_URL=http://radarr:7878 -e RADARR_API_KEY_FILE=/run/secrets/radarr_api_key \
-  -e SONARR_URL=http://sonarr:8989 -e SONARR_API_KEY_FILE=/run/secrets/sonarr_api_key \
+  -e QBIT_API_KEY=<qBittorrent API key> \
+  -e RADARR_URL=http://radarr:7878 \
+  -e RADARR_API_KEY=<Radarr API key> \
+  -e SONARR_URL=http://sonarr:8989 \
+  -e SONARR_API_KEY=<Sonarr API key> \
   ghcr.io/odyodyodys/locatarr:latest
 ```
 
-Run it on the same container network as qBittorrent, Radarr and Sonarr. It does not need any media volume. The container runs as a non-root user (UID 65532), so secret files must be readable by it.
+## Run with Docker Compose
 
-Build it yourself: `docker build -t locatarr .`, or `go build` and run the binary with the same variables.
+Add this service to the Compose file that holds qBittorrent, Radarr and Sonarr, so all four share one network:
 
-## Releases
+```yaml
+  locatarr:
+    image: ghcr.io/odyodyodys/locatarr:latest
+    container_name: locatarr
+    restart: unless-stopped
+    environment:
+      - QBIT_URL=http://qbittorrent:8080
+      - QBIT_API_KEY=<qBittorrent API key>
+      - RADARR_URL=http://radarr:7878
+      - RADARR_API_KEY=<Radarr API key>
+      - SONARR_URL=http://sonarr:8989
+      - SONARR_API_KEY=<Sonarr API key>
+```
 
-Pushing a tag `vX.Y.Z` builds and publishes the image (`.github/workflows/release.yml`).
+Locatarr needs no folders and no published port. Do not publish port 8282 outside that network: it has no password, and anyone who can reach it can move your downloads.
 
-## Endpoints
+Images have a version tag (for example `0.3.1`) and `latest`.
 
-| Method and path | Use |
-|---|---|
-| `POST /radarr` | Radarr webhook |
-| `POST /sonarr` | Sonarr webhook |
-| `GET /health` | Health check |
+## Run without Docker
 
-## Logs
-
-| When | Line |
-|---|---|
-| Start | `locatarr <version> listening on ...`, then one check line per app: `check qbittorrent: OK, Web API 2.11.2`, `check radarr: OK, Radarr <version>`, or `check <app>: FAILED: <reason>`. The check only reports, it never stops Locatarr. |
-| Every request | `<app>: <method> <path>`. A failed request adds `-> HTTP <code> (<time>)` or `-> failed after <time>: <error>`. |
-| Grab webhook for qBittorrent | `<app>: grab received for torrent <hash>`, then the placement result. Other events and other clients are not logged. |
-| Each completion check | `completion check: <n> finished torrent(s), <m> new` |
-| Each new finished torrent | Whether it was refreshed in Radarr or Sonarr, or why it was ignored |
-
-## Security
-
-- The webhook endpoints have **no authentication**. Anyone who can reach them can move a torrent known to qBittorrent into a folder taken from the request. Keep Locatarr on an internal network and do not publish its port.
-- API keys and passwords are sent only as request headers or the qBittorrent login form. They are never logged. Logs show the method and path of each request.
-
-## Consequences
-
-Know these before you use it:
-
-- This setup goes against the Radarr and Sonarr guidance, which says not to download into a root folder. Locatarr keeps the client's download folder outside the library, so their "download client places downloads in the root folder" health check does not fire, but the files are written inside the library.
-- With Completed Download Handling off, Radarr and Sonarr no longer rename, move or hardlink the file at completion, and they no longer remove finished torrents.
-- Seeding ends by qBittorrent's own share limits. **Never use "Remove torrent and its files"**: the torrent's files are the library files.
-- The torrent's own top folder and extra files (sample, nfo, text) are written inside the movie or season folder.
-- Deleting a movie or series in Radarr or Sonarr deletes its folder, including the files of a torrent that is still seeding.
-- If the destination already holds a file with the same name, qBittorrent keeps it and keeps downloading into it.
-- Playback while downloading depends on the player and the file. Parts that are not downloaded yet read as zeros, and sequential mode is not strictly in order.
-
-## Verification checklist
-
-| # | Test | Pass when |
-|---|---|---|
-| 1 | Save the webhook in Radarr and Sonarr ("Test") | Locatarr logs the test and changes nothing. |
-| 2 | Grab a movie (`.torrent` link) | The torrent is added stopped, its save path becomes the movie folder, then it starts. Nothing is written to the default folder. |
-| 3 | Grab a movie (magnet link) | As test 2. Files appear once the torrent's file list is known. |
-| 4 | Grab a series season | The save path is the season folder in Sonarr's format. |
-| 5 | Stop Locatarr, then grab | The torrent stays stopped and nothing is written. |
-| 6 | Play at about 10% downloaded, in each player you use | Playback starts and continues while the download stays ahead. |
-| 7 | Let the download finish | Radarr or Sonarr shows the file at its path. No import error. Nothing deleted. |
-| 8 | Let seeding end | The file stays in the library. |
-| 9 | Restart qBittorrent during a download | The torrent keeps its new save path. |
-| 10 | Add a torrent by hand, without a category | Locatarr does nothing with it. |
-| 11 | Radarr and Sonarr System, Status | No "download client places downloads in the root folder" warning. |
-| 12 | Read Locatarr's logs | No API key or password appears. |
-
-## Development
+You need Go 1.24 or later.
 
 ```sh
-go vet ./...
-go test ./...
+git clone https://github.com/odyodyodys/locatarr.git
+cd locatarr
+go build -o locatarr .
+
+QBIT_URL=http://localhost:8080 QBIT_API_KEY=<key> \
+RADARR_URL=http://localhost:7878 RADARR_API_KEY=<key> \
+./locatarr
 ```
+
+## Getting started
+
+### 1. Start Locatarr
+
+Start it in one of the three ways above and read its log (`docker logs locatarr`). You should see:
+
+```
+locatarr <version> listening on :8282 (radarr: true, sonarr: true, poll: 1m0s)
+check qbittorrent: OK, Web API <version>
+check radarr: OK, Radarr <version>
+check sonarr: OK, Sonarr <version>
+```
+
+A line `check <app>: FAILED: <reason>` names the address or key that is wrong. If all your containers start together, the first check can fail because the other apps are not ready yet. The next lines, one minute later, then show no error.
+
+### 2. qBittorrent
+
+| Where | Setting | Value | Why |
+|---|---|---|---|
+| Options, Downloads, Saving Management | **Keep incomplete torrents in** | Unticked (the default) | When ticked, qBittorrent keeps the file in another folder until it is complete. |
+| Options, BitTorrent, Seeding Limits | Action after **then** | **Stop torrent** or **Remove torrent** | **Never choose "Remove torrent and its files".** The files of the download are now your library files, and that choice deletes them. |
+
+Seeding limits are qBittorrent's rules for how long it keeps sharing a finished download and what it does afterwards.
+
+### 3. Radarr
+
+Do these in this order.
+
+**a. Send new downloads to Locatarr.** Settings, Connect, **+**, **Webhook**:
+
+| Field | Value |
+|---|---|
+| Name | `Locatarr` |
+| Notification Triggers | Tick only **On Grab** |
+| Webhook URL | `http://locatarr:8282/radarr` |
+| Method | `POST` |
+
+Click **Test**. Locatarr's log shows `radarr: test event received`. Click **Save**.
+
+**b. Switch off Radarr's own import.** Settings, Download Clients, switch on **Show Advanced** at the top, section **Completed Download Handling**, untick **Enable**, Save.
+
+Radarr's import expects the file in a downloads folder. **If it stays on, Radarr can delete the file that is already in the movie folder.** Because the import is off, Radarr no longer removes finished downloads from qBittorrent. The seeding limit from step 2 does that.
+
+**c. Let Locatarr start each download.** Settings, Download Clients, click your qBittorrent entry:
+
+| Field | Value | Why |
+|---|---|---|
+| Initial State | **Stopped** | Nothing is written before Locatarr has set the folder. Locatarr starts the download right after. |
+| Sequential Order | Ticked | The file is downloaded from its beginning to its end, so the start is playable first. |
+| First and Last First | Ticked | MP4 files keep the data a player needs at the end of the file. |
+
+**d. Check one default.** Settings, Media Management, with **Show Advanced** on, section **File Management**: **Rescan Movie Folder after Refresh** must be **Always**.
+
+### 4. Sonarr
+
+The same four steps, with two differences: the Webhook URL is `http://locatarr:8282/sonarr`, and the setting in step d is called **Rescan Series Folder after Refresh**.
+
+Locatarr saves an episode or a season in the season folder that Sonarr uses for that series, for example `Example Show/Season 2`.
+
+### 5. Try it
+
+Add a movie in Radarr and let it search. Locatarr's log shows:
+
+```
+radarr: grab received for torrent <id>
+radarr: torrent <id> placed in "/media/movies/Example (2020)" and started
+```
+
+qBittorrent now shows the download with that folder as its save path, and the file appears in the movie folder at once. When the download is complete:
+
+```
+radarr: torrent <id> finished in the movie folder, refreshing movie <number>
+radarr: torrent <id> registered as "/media/movies/Example (2020)/<file>"
+```
+
+Radarr now shows the movie as downloaded.
+
+## Log lines when something is wrong
+
+| Line | Meaning |
+|---|---|
+| `<app>: <request> -> HTTP 401` | The API key for that app is wrong. |
+| `... no such host` or `connection refused` | The address for that app is wrong, or the app is not running. |
+| No `grab received` line after a new download | Radarr or Sonarr did not send the message. Check the Webhook from step 3a. |
+| `save path is still "<x>" after 1m0s, expected "<y>", torrent not started` | qBittorrent did not move the download within one minute. The download stays stopped. Check that qBittorrent can write to `<y>`. |
+| `left in default folder: <reason>` | Sonarr only. The download covers several seasons, or the season folder name uses more than the season number. It is started in qBittorrent's default folder. |
 
 ## License
 
