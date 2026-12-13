@@ -30,7 +30,9 @@ func main() {
 	if cfg.SonarrURL != "" {
 		sonarr = NewArr("sonarr", cfg.SonarrURL, cfg.SonarrAPIKey)
 	}
-	p := NewPlacer(NewQbit(cfg.QbitURL, cfg.QbitUsername, cfg.QbitPassword), radarr, sonarr)
+	q := NewQbit(cfg.QbitURL, cfg.QbitUsername, cfg.QbitPassword)
+	q.apiKey = cfg.QbitAPIKey
+	p := NewPlacer(q, radarr, sonarr)
 
 	mux := http.NewServeMux()
 	p.Routes(mux)

@@ -20,6 +20,7 @@ type Qbit struct {
 	base     string
 	username string
 	password string
+	apiKey   string // sent as "Authorization: Bearer", replaces the login (qBittorrent 5.2.0+)
 	http     *http.Client
 
 	mu       sync.Mutex
@@ -46,12 +47,12 @@ func NewQbit(base, username, password string) *Qbit {
 	}
 }
 
-// login authenticates when credentials are configured. Without credentials the
-// client relies on qBittorrent's authentication bypass for its network.
+// login authenticates with username and password when they are configured. With an
+// API key, or without credentials (qBittorrent authentication bypass), no login runs.
 func (q *Qbit) login(ctx context.Context) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.loggedIn || (q.username == "" && q.password == "") {
+	if q.loggedIn || q.apiKey != "" || (q.username == "" && q.password == "") {
 		return nil
 	}
 	form := url.Values{"username": {q.username}, "password": {q.password}}
@@ -83,6 +84,9 @@ func (q *Qbit) raw(ctx context.Context, method, path string, form url.Values) ([
 	}
 	if err != nil {
 		return nil, 0, err
+	}
+	if q.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+q.apiKey)
 	}
 	log.Printf("qbittorrent: %s %s", method, path)
 	resp, err := q.http.Do(req)

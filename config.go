@@ -17,6 +17,7 @@ type Config struct {
 	QbitURL      string
 	QbitUsername string
 	QbitPassword string
+	QbitAPIKey   string
 
 	RadarrURL    string
 	RadarrAPIKey string
@@ -37,6 +38,12 @@ func loadConfig() (Config, error) {
 	var err error
 	if c.QbitPassword, err = secret("QBIT_PASSWORD"); err != nil {
 		return c, err
+	}
+	if c.QbitAPIKey, err = secret("QBIT_API_KEY"); err != nil {
+		return c, err
+	}
+	if c.QbitAPIKey != "" && (c.QbitUsername != "" || c.QbitPassword != "") {
+		return c, errors.New("set QBIT_API_KEY or QBIT_USERNAME and QBIT_PASSWORD, not both")
 	}
 	if c.RadarrAPIKey, err = secret("RADARR_API_KEY"); err != nil {
 		return c, err

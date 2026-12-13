@@ -58,6 +58,7 @@ All settings are environment variables. Each secret can also be read from a file
 | `QBIT_URL` | yes | | qBittorrent Web UI address, for example `http://qbittorrent:8080` |
 | `QBIT_USERNAME` | no | | qBittorrent user. Leave empty when qBittorrent bypasses authentication for Locatarr's network. |
 | `QBIT_PASSWORD` | no | | qBittorrent password (or `QBIT_PASSWORD_FILE`) |
+| `QBIT_API_KEY` | no | | qBittorrent Web UI API key (or `QBIT_API_KEY_FILE`), qBittorrent 5.2.0 or later. Sent as `Authorization: Bearer`. Use it instead of username and password. |
 | `RADARR_URL` | with Radarr | | For example `http://radarr:7878` |
 | `RADARR_API_KEY` | with Radarr | | Radarr API key (or `RADARR_API_KEY_FILE`) |
 | `SONARR_URL` | with Sonarr | | For example `http://sonarr:8989` |

@@ -273,3 +273,31 @@ func TestUnder(t *testing.T) {
 		t.Fatal("under() wrong")
 	}
 }
+
+func TestAPIKeyHeaderAndNoLogin(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	qs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Errorf("%s: Authorization header %q", r.URL.Path, got)
+		}
+		if r.URL.Path == "/api/v2/app/webapiVersion" {
+			_, _ = w.Write([]byte("2.11.2"))
+		}
+	}))
+	defer qs.Close()
+
+	q := NewQbit(qs.URL, "", "")
+	q.apiKey = "test-key"
+	if err := q.Start(context.Background(), "abc123"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		if p == "/api/v2/auth/login" {
+			t.Fatal("login was called although an API key is set")
+		}
+	}
+}
