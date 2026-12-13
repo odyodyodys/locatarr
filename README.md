@@ -69,19 +69,24 @@ At least one of Radarr or Sonarr must be configured.
 
 ## Run
 
+Images are published to `ghcr.io/odyodyodys/locatarr` for `linux/amd64` and `linux/arm64`. Each release has a version tag (for example `0.1.0`) and moves `latest`.
+
 ```sh
-docker build -t locatarr .
 docker run -d --name locatarr \
   -e QBIT_URL=http://qbittorrent:8080 \
   -e QBIT_USERNAME=admin -e QBIT_PASSWORD_FILE=/run/secrets/qbit_password \
   -e RADARR_URL=http://radarr:7878 -e RADARR_API_KEY_FILE=/run/secrets/radarr_api_key \
   -e SONARR_URL=http://sonarr:8989 -e SONARR_API_KEY_FILE=/run/secrets/sonarr_api_key \
-  locatarr
+  ghcr.io/odyodyodys/locatarr:latest
 ```
 
-Run it on the same container network as qBittorrent, Radarr and Sonarr. It does not need any media volume.
+Run it on the same container network as qBittorrent, Radarr and Sonarr. It does not need any media volume. The container runs as a non-root user (UID 65532), so secret files must be readable by it.
 
-Without Docker: `go build` and run the binary with the same variables.
+Build it yourself: `docker build -t locatarr .`, or `go build` and run the binary with the same variables.
+
+## Releases
+
+Pushing a tag `vX.Y.Z` builds and publishes the image (`.github/workflows/release.yml`).
 
 ## Endpoints
 
